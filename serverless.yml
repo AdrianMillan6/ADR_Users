@@ -1,0 +1,124 @@
+service: taller-users
+frameworkVersion: "4"
+
+provider:
+  name: aws
+  runtime: nodejs22.x
+  stage: ${opt:stage, 'local'}
+  region: us-east-1
+  environment:
+    STAGE: ${self:provider.stage}
+    JWT_SECRET: ${ssm:/taller/${self:provider.stage}/jwt-secret}
+    JWT_REFRESH_SECRET: ${ssm:/taller/${self:provider.stage}/jwt-refresh-secret} # Nuevo secreto para el refresh token
+  apiGateway:
+    restApiId:
+      'Fn::ImportValue': MainRestApiId-${self:provider.stage}
+    restApiRootResourceId:
+      'Fn::ImportValue': MainRestApiRootResourceId-${self:provider.stage}
+  
+  iam:
+    role:
+      statements:
+        - Effect: Allow
+          Action:
+            - dynamodb:GetItem
+            - dynamodb:PutItem
+            - dynamodb:UpdateItem
+            - dynamodb:DeleteItem
+            - dynamodb:Query
+          Resource:
+            - 'Fn::GetAtt': [UsersTable, Arn]
+            - 'Fn::Join': ['/', [{'Fn::GetAtt': [UsersTable, Arn]}, 'index', '*']]
+            - 'Fn::GetAtt': [RefreshTokensTable, Arn]
+
+
+functions:
+  register:
+    handler: src/handlers/register.register
+    events:
+      - http:
+          method: post
+          path: users/register # Ruta específica para este módulo
+          cors: true
+  
+  login:
+    handler: src/handlers/login.login
+    events:
+      - http:
+          method: post
+          path: users/login
+          cors: true
+
+  getUser:
+    handler: src/handlers/getUser.getUser
+    events:
+      - http:
+          method: get
+          path: users/{id}
+          cors: true
+          authorizer:
+            type: CUSTOM
+            authorizerId:
+              'Fn::ImportValue': MainAuthorizerId-${self:provider.stage}
+  
+  updateUser:
+    handler: src/handlers/updateUser.updateUser
+    events:
+      - http:
+          method: put
+          path: users/{id}
+          cors: true
+          authorizer:
+            type: CUSTOM
+            authorizerId:
+              'Fn::ImportValue': MainAuthorizerId-${self:provider.stage}
+
+  deleteUser:
+    handler: src/handlers/deleteUser.deleteUser
+    events:
+      - http:
+          method: delete
+          path: users/{id}
+          cors: true
+          authorizer:
+            type: CUSTOM
+            authorizerId:
+              'Fn::ImportValue': MainAuthorizerId-${self:provider.stage}
+
+resources:
+  Resources:
+    UsersTable:
+      Type: AWS::DynamoDB::Table
+      Properties:
+        TableName: taller-users-${self:provider.stage}
+        BillingMode: PAY_PER_REQUEST
+        AttributeDefinitions:
+          - AttributeName: userId
+            AttributeType: S
+          - AttributeName: email
+            AttributeType: S
+        KeySchema:
+          - AttributeName: userId
+            KeyType: HASH
+        GlobalSecondaryIndexes:
+          - IndexName: emailIndex
+            KeySchema:
+              - AttributeName: email
+                KeyType: HASH
+            Projection:
+              ProjectionType: ALL
+
+    RefreshTokensTable:
+      Type: AWS::DynamoDB::Table
+      Properties:
+        TableName: taller-refresh-tokens-${self:provider.stage}
+        BillingMode: PAY_PER_REQUEST
+        AttributeDefinitions:
+          - AttributeName: token
+            AttributeType: S
+        KeySchema:
+          - AttributeName: token
+            KeyType: HASH
+        TimeToLiveSpecification:
+          AttributeName: expiresAt
+          Enabled: true
